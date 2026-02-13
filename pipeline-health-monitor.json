@@ -20,8 +20,9 @@
     },
     {
       "parameters": {
-        "documentId": { "__rl": true, "mode": "list", "value": "" },
-        "sheetName": { "__rl": true, "mode": "list", "value": "Logs" },
+        "operation": "read",
+        "documentId": { "__rl": true, "mode": "url", "value": "https://docs.google.com/spreadsheets/d/1RJ8xK" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "Logs" },
         "options": {
           "range": "A:G"
         }
@@ -65,7 +66,7 @@
     },
     {
       "parameters": {
-        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "chatId": "6164962289",
         "text": "=🏥 *PIPELINE HEALTH CHECK*\n\n*Status:* {{ $json.health.toUpperCase() }}\n*Time:* {{ $json.checkTime }}\n\n*Last Hour:*\n✅ Success: {{ $json.successCount }}\n❌ Errors: {{ $json.errorCount }}\n📊 Error Rate: {{ $json.errorRate }}%\n\n{{ $json.health === 'no_activity' ? '⚠️ No leads processed in the last hour during business hours.' : '' }}\n{{ $json.health === 'critical' ? '🚨 Error rate above 50%. Immediate investigation needed.' : '' }}\n{{ $json.health === 'degraded' ? '⚠️ Error rate above 20%. Monitor closely.' : '' }}\n\n{{ $json.recentErrors.length > 0 ? '*Recent Errors:*\\n' + $json.recentErrors.map(e => `• ${e.time}: ${e.error}`).join('\\n') : '' }}",
         "additionalFields": {
           "parse_mode": "Markdown"
@@ -79,8 +80,9 @@
     },
     {
       "parameters": {
-        "documentId": { "__rl": true, "mode": "list", "value": "" },
-        "sheetName": { "__rl": true, "mode": "list", "value": "HealthChecks" },
+        "operation": "append",
+        "documentId": { "__rl": true, "mode": "url", "value": "https://docs.google.com/spreadsheets/d/1RJ8xK" },
+        "sheetName": { "__rl": true, "mode": "name", "value": "HealthChecks" },
         "columns": {
           "mappingMode": "defineBelow",
           "value": {

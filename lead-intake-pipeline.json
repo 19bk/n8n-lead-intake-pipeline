@@ -1,5 +1,5 @@
 {
-  "name": "AI Lead Intake Pipeline",
+  "name": "AI Lead Intake Pipeline v2",
   "nodes": [
     {
       "parameters": {
@@ -17,7 +17,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Validate required fields and normalize\nconst lead = $input.first().json.body || $input.first().json;\n\nconst required = ['email', 'name'];\nconst missing = required.filter(f => !lead[f]);\n\nif (missing.length > 0) {\n  throw new Error(`Missing required fields: ${missing.join(', ')}`);\n}\n\n// Normalize email for dedup\nconst normalizedEmail = lead.email.trim().toLowerCase();\n\nreturn [{\n  json: {\n    name: lead.name.trim(),\n    email: normalizedEmail,\n    phone: lead.phone || '',\n    source: lead.source || 'direct',\n    message: lead.message || '',\n    receivedAt: new Date().toISOString(),\n    idempotencyKey: normalizedEmail\n  }\n}];"
+        "jsCode": "// Validate required fields and normalize\nconst lead = $input.first().json.body || $input.first().json;\n\nconst required = ['email', 'name'];\nconst missing = required.filter(f => !lead[f]);\n\nif (missing.length > 0) {\n  throw new Error(`Missing required fields: ${missing.join(', ')}`);\n}\n\nconst normalizedEmail = lead.email.trim().toLowerCase();\n\nreturn [{\n  json: {\n    name: lead.name.trim(),\n    email: normalizedEmail,\n    phone: lead.phone || '',\n    source: lead.source || 'direct',\n    message: lead.message || '',\n    receivedAt: new Date().toISOString(),\n    idempotencyKey: normalizedEmail\n  }\n}];"
       },
       "id": "validate-input",
       "name": "Validate & Normalize",
@@ -27,8 +27,17 @@
     },
     {
       "parameters": {
-        "documentId": { "__rl": true, "mode": "list", "value": "" },
-        "sheetName": { "__rl": true, "mode": "list", "value": "Leads" },
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1RJ8xK"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
         "filtersUI": {
           "values": [
             {
@@ -68,7 +77,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Lead already exists - return duplicate response\nconst prev = $('Validate & Normalize').first().json;\nreturn [{\n  json: {\n    status: 'duplicate',\n    email: prev.email,\n    message: `Lead ${prev.email} already exists. Skipped.`,\n    timestamp: new Date().toISOString()\n  }\n}];"
+        "jsCode": "const prev = $('Validate & Normalize').first().json;\nreturn [{\n  json: {\n    status: 'duplicate',\n    email: prev.email,\n    message: `Lead ${prev.email} already exists. Skipped.`,\n    timestamp: new Date().toISOString()\n  }\n}];"
       },
       "id": "handle-duplicate",
       "name": "Handle Duplicate",
@@ -106,7 +115,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Parse OpenAI response and merge with lead data\nconst lead = $('Validate & Normalize').first().json;\nconst aiResponse = $input.first().json;\n\nlet enrichment;\ntry {\n  const content = aiResponse.choices[0].message.content;\n  enrichment = JSON.parse(content);\n} catch (e) {\n  enrichment = { intent: 'unknown', score: 5, summary: 'Could not parse AI response' };\n}\n\nreturn [{\n  json: {\n    ...lead,\n    intent: enrichment.intent,\n    score: enrichment.score,\n    aiSummary: enrichment.summary,\n    enrichedAt: new Date().toISOString()\n  }\n}];"
+        "jsCode": "const lead = $('Validate & Normalize').first().json;\nconst aiResponse = $input.first().json;\n\nlet enrichment;\ntry {\n  const content = aiResponse.choices[0].message.content;\n  enrichment = JSON.parse(content);\n} catch (e) {\n  enrichment = { intent: 'unknown', score: 5, summary: 'Could not parse AI response' };\n}\n\nreturn [{\n  json: {\n    ...lead,\n    intent: enrichment.intent,\n    score: enrichment.score,\n    aiSummary: enrichment.summary,\n    enrichedAt: new Date().toISOString()\n  }\n}];"
       },
       "id": "merge-enrichment",
       "name": "Merge AI Enrichment",
@@ -137,7 +146,7 @@
     },
     {
       "parameters": {
-        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "chatId": "6164962289",
         "text": "=🔥 *HOT LEAD* (Score: {{ $json.score }}/10)\n\n*Name:* {{ $json.name }}\n*Email:* {{ $json.email }}\n*Intent:* {{ $json.intent }}\n*Summary:* {{ $json.aiSummary }}\n*Source:* {{ $json.source }}\n*Time:* {{ $json.enrichedAt }}",
         "additionalFields": {
           "parse_mode": "Markdown"
@@ -151,22 +160,17 @@
     },
     {
       "parameters": {
-        "fromEmail": "={{ $env.SMTP_FROM }}",
-        "toEmail": "={{ $env.NOTIFY_EMAIL }}",
-        "subject": "=New Lead: {{ $json.name }} (Score: {{ $json.score }})",
-        "emailType": "text",
-        "message": "=New lead received.\n\nName: {{ $json.name }}\nEmail: {{ $json.email }}\nIntent: {{ $json.intent }}\nScore: {{ $json.score }}/10\nSummary: {{ $json.aiSummary }}\nSource: {{ $json.source }}\nReceived: {{ $json.receivedAt }}"
-      },
-      "id": "email-cold",
-      "name": "Email: Cold Lead Queue",
-      "type": "n8n-nodes-base.emailSend",
-      "typeVersion": 2.1,
-      "position": [1760, 340]
-    },
-    {
-      "parameters": {
-        "documentId": { "__rl": true, "mode": "list", "value": "" },
-        "sheetName": { "__rl": true, "mode": "list", "value": "Leads" },
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1RJ8xK"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Leads"
+        },
         "columns": {
           "mappingMode": "defineBelow",
           "value": {
@@ -192,14 +196,23 @@
     },
     {
       "parameters": {
-        "documentId": { "__rl": true, "mode": "list", "value": "" },
-        "sheetName": { "__rl": true, "mode": "list", "value": "Logs" },
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1RJ8xK"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Logs"
+        },
         "columns": {
           "mappingMode": "defineBelow",
           "value": {
             "timestamp": "={{ new Date().toISOString() }}",
             "workflow": "lead-intake-pipeline",
-            "step": "={{ $json.status === 'duplicate' ? 'dedup_rejected' : 'lead_saved' }}",
+            "step": "lead_saved",
             "status": "success",
             "email": "={{ $json.email }}",
             "score": "={{ $json.score || 'N/A' }}",
@@ -241,7 +254,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Capture error details for logging and alerting\nconst error = $input.first().json;\nconst errorMessage = error.message || error.error?.message || JSON.stringify(error);\n\nreturn [{\n  json: {\n    timestamp: new Date().toISOString(),\n    workflow: 'lead-intake-pipeline',\n    step: $execution.resumeUrl ? 'unknown' : 'processing',\n    status: 'error',\n    error: errorMessage,\n    executionId: $execution.id\n  }\n}];"
+        "jsCode": "const error = $input.first().json;\nconst errorMessage = error.message || error.error?.message || JSON.stringify(error);\n\nreturn [{\n  json: {\n    timestamp: new Date().toISOString(),\n    workflow: 'lead-intake-pipeline',\n    step: 'processing',\n    status: 'error',\n    error: errorMessage,\n    executionId: $execution.id\n  }\n}];"
       },
       "id": "format-error",
       "name": "Format Error",
@@ -251,8 +264,17 @@
     },
     {
       "parameters": {
-        "documentId": { "__rl": true, "mode": "list", "value": "" },
-        "sheetName": { "__rl": true, "mode": "list", "value": "Logs" },
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1RJ8xK"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Logs"
+        },
         "columns": {
           "mappingMode": "defineBelow",
           "value": {
@@ -275,7 +297,7 @@
     },
     {
       "parameters": {
-        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "chatId": "6164962289",
         "text": "=⚠️ *PIPELINE ERROR*\n\n*Workflow:* lead-intake-pipeline\n*Step:* {{ $json.step }}\n*Error:* {{ $json.error }}\n*Execution:* {{ $json.executionId }}\n*Time:* {{ $json.timestamp }}",
         "additionalFields": {
           "parse_mode": "Markdown"
@@ -342,15 +364,10 @@
     "Hot or Cold?": {
       "main": [
         [{ "node": "Telegram: Hot Lead Alert", "type": "main", "index": 0 }],
-        [{ "node": "Email: Cold Lead Queue", "type": "main", "index": 0 }]
-      ]
-    },
-    "Telegram: Hot Lead Alert": {
-      "main": [
         [{ "node": "Save to Leads Sheet", "type": "main", "index": 0 }]
       ]
     },
-    "Email: Cold Lead Queue": {
+    "Telegram: Hot Lead Alert": {
       "main": [
         [{ "node": "Save to Leads Sheet", "type": "main", "index": 0 }]
       ]
