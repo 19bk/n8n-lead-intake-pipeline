@@ -1,0 +1,19 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local credentials (keep only docs in repo)
+credentials/*.json
+!credentials/README.md
+
+# Runtime data
+n8n_data/
+*.log
+
+# OS/editor
+.DS_Store
+
+# Private local notes (not part of public portfolio repo)
+DOMAIN_SETUP_GUIDE.md
+VPS_DEPLOYMENT_GUIDE.md

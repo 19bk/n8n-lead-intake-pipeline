@@ -1,0 +1,145 @@
+{
+  "name": "Pipeline Health Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 30
+            }
+          ]
+        }
+      },
+      "id": "cron-trigger",
+      "name": "Every 30 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "list", "value": "" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Logs" },
+        "options": {
+          "range": "A:G"
+        }
+      },
+      "id": "fetch-logs",
+      "name": "Fetch Recent Logs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Analyze logs from the last hour\nconst logs = $input.all().map(i => i.json);\nconst oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();\n\nconst recentLogs = logs.filter(l => l.timestamp > oneHourAgo);\nconst recentErrors = recentLogs.filter(l => l.status === 'error');\nconst recentSuccess = recentLogs.filter(l => l.status === 'success');\n\nconst totalRecent = recentLogs.length;\nconst errorCount = recentErrors.length;\nconst successCount = recentSuccess.length;\nconst errorRate = totalRecent > 0 ? (errorCount / totalRecent * 100).toFixed(1) : 0;\n\n// Health status logic\nlet health = 'healthy';\nlet alert = false;\n\nif (totalRecent === 0) {\n  health = 'no_activity';\n  // Only alert during business hours (6am-10pm UTC)\n  const hour = new Date().getUTCHours();\n  if (hour >= 6 && hour <= 22) {\n    alert = true;\n  }\n} else if (errorRate > 50) {\n  health = 'critical';\n  alert = true;\n} else if (errorRate > 20) {\n  health = 'degraded';\n  alert = true;\n}\n\nreturn [{\n  json: {\n    checkTime: new Date().toISOString(),\n    health,\n    alert,\n    totalRecent,\n    successCount,\n    errorCount,\n    errorRate: parseFloat(errorRate),\n    lastLog: recentLogs.length > 0 ? recentLogs[recentLogs.length - 1].timestamp : 'none',\n    recentErrors: recentErrors.slice(-3).map(e => ({\n      time: e.timestamp,\n      step: e.step,\n      error: e.error\n    }))\n  }\n}];"
+      },
+      "id": "analyze-health",
+      "name": "Analyze Pipeline Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "" },
+          "conditions": [
+            {
+              "id": "alert-check",
+              "leftValue": "={{ $json.alert }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "true" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "needs-alert",
+      "name": "Needs Alert?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=🏥 *PIPELINE HEALTH CHECK*\n\n*Status:* {{ $json.health.toUpperCase() }}\n*Time:* {{ $json.checkTime }}\n\n*Last Hour:*\n✅ Success: {{ $json.successCount }}\n❌ Errors: {{ $json.errorCount }}\n📊 Error Rate: {{ $json.errorRate }}%\n\n{{ $json.health === 'no_activity' ? '⚠️ No leads processed in the last hour during business hours.' : '' }}\n{{ $json.health === 'critical' ? '🚨 Error rate above 50%. Immediate investigation needed.' : '' }}\n{{ $json.health === 'degraded' ? '⚠️ Error rate above 20%. Monitor closely.' : '' }}\n\n{{ $json.recentErrors.length > 0 ? '*Recent Errors:*\\n' + $json.recentErrors.map(e => `• ${e.time}: ${e.error}`).join('\\n') : '' }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-health-alert",
+      "name": "Telegram: Health Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1100, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "list", "value": "" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "HealthChecks" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.checkTime }}",
+            "health": "={{ $json.health }}",
+            "total_processed": "={{ $json.totalRecent }}",
+            "success_count": "={{ $json.successCount }}",
+            "error_count": "={{ $json.errorCount }}",
+            "error_rate": "={{ $json.errorRate }}",
+            "alerted": "={{ $json.alert }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "log-health-check",
+      "name": "Log Health Check",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1100, 400]
+    }
+  ],
+  "connections": {
+    "Every 30 Minutes": {
+      "main": [
+        [{ "node": "Fetch Recent Logs", "type": "main", "index": 0 }]
+      ]
+    },
+    "Fetch Recent Logs": {
+      "main": [
+        [{ "node": "Analyze Pipeline Health", "type": "main", "index": 0 }]
+      ]
+    },
+    "Analyze Pipeline Health": {
+      "main": [
+        [{ "node": "Needs Alert?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Needs Alert?": {
+      "main": [
+        [{ "node": "Telegram: Health Alert", "type": "main", "index": 0 }],
+        [{ "node": "Log Health Check", "type": "main", "index": 0 }]
+      ]
+    },
+    "Telegram: Health Alert": {
+      "main": [
+        [{ "node": "Log Health Check", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "production" },
+    { "name": "monitoring" }
+  ],
+  "triggerCount": 1,
+  "pinData": {}
+}

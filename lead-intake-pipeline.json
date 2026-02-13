@@ -1,0 +1,398 @@
+{
+  "name": "AI Lead Intake Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook: New Lead",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300],
+      "webhookId": "lead-intake"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Validate required fields and normalize\nconst lead = $input.first().json.body || $input.first().json;\n\nconst required = ['email', 'name'];\nconst missing = required.filter(f => !lead[f]);\n\nif (missing.length > 0) {\n  throw new Error(`Missing required fields: ${missing.join(', ')}`);\n}\n\n// Normalize email for dedup\nconst normalizedEmail = lead.email.trim().toLowerCase();\n\nreturn [{\n  json: {\n    name: lead.name.trim(),\n    email: normalizedEmail,\n    phone: lead.phone || '',\n    source: lead.source || 'direct',\n    message: lead.message || '',\n    receivedAt: new Date().toISOString(),\n    idempotencyKey: normalizedEmail\n  }\n}];"
+      },
+      "id": "validate-input",
+      "name": "Validate & Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [440, 300]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "list", "value": "" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Leads" },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "email",
+              "lookupValue": "={{ $json.email }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "dedup-check",
+      "name": "Dedup: Check Existing",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [660, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "" },
+          "conditions": [
+            {
+              "id": "dedup-condition",
+              "leftValue": "={{ $json.email }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "empty", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "is-new-lead",
+      "name": "Is New Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lead already exists - return duplicate response\nconst prev = $('Validate & Normalize').first().json;\nreturn [{\n  json: {\n    status: 'duplicate',\n    email: prev.email,\n    message: `Lead ${prev.email} already exists. Skipped.`,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "handle-duplicate",
+      "name": "Handle Duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1100, 500]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o-mini\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are a lead scoring assistant. Given a lead's info, return JSON with: intent (buying/browsing/support), score (1-10, 10=hottest), summary (one sentence). Return ONLY valid JSON, no markdown.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Name: {{ $('Validate & Normalize').first().json.name }}\\nEmail: {{ $('Validate & Normalize').first().json.email }}\\nSource: {{ $('Validate & Normalize').first().json.source }}\\nMessage: {{ $('Validate & Normalize').first().json.message }}\"\n    }\n  ],\n  \"temperature\": 0.3\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "openai-enrich",
+      "name": "OpenAI: Score & Classify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 200],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse OpenAI response and merge with lead data\nconst lead = $('Validate & Normalize').first().json;\nconst aiResponse = $input.first().json;\n\nlet enrichment;\ntry {\n  const content = aiResponse.choices[0].message.content;\n  enrichment = JSON.parse(content);\n} catch (e) {\n  enrichment = { intent: 'unknown', score: 5, summary: 'Could not parse AI response' };\n}\n\nreturn [{\n  json: {\n    ...lead,\n    intent: enrichment.intent,\n    score: enrichment.score,\n    aiSummary: enrichment.summary,\n    enrichedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "merge-enrichment",
+      "name": "Merge AI Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1320, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "" },
+          "conditions": [
+            {
+              "id": "score-check",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 7,
+              "operator": { "type": "number", "operation": "gte" }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "route-by-score",
+      "name": "Hot or Cold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1540, 200]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=🔥 *HOT LEAD* (Score: {{ $json.score }}/10)\n\n*Name:* {{ $json.name }}\n*Email:* {{ $json.email }}\n*Intent:* {{ $json.intent }}\n*Summary:* {{ $json.aiSummary }}\n*Source:* {{ $json.source }}\n*Time:* {{ $json.enrichedAt }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-hot",
+      "name": "Telegram: Hot Lead Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1760, 100]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM }}",
+        "toEmail": "={{ $env.NOTIFY_EMAIL }}",
+        "subject": "=New Lead: {{ $json.name }} (Score: {{ $json.score }})",
+        "emailType": "text",
+        "message": "=New lead received.\n\nName: {{ $json.name }}\nEmail: {{ $json.email }}\nIntent: {{ $json.intent }}\nScore: {{ $json.score }}/10\nSummary: {{ $json.aiSummary }}\nSource: {{ $json.source }}\nReceived: {{ $json.receivedAt }}"
+      },
+      "id": "email-cold",
+      "name": "Email: Cold Lead Queue",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [1760, 340]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "list", "value": "" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Leads" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $json.name }}",
+            "email": "={{ $json.email }}",
+            "phone": "={{ $json.phone }}",
+            "source": "={{ $json.source }}",
+            "intent": "={{ $json.intent }}",
+            "score": "={{ $json.score }}",
+            "ai_summary": "={{ $json.aiSummary }}",
+            "status": "new",
+            "received_at": "={{ $json.receivedAt }}",
+            "enriched_at": "={{ $json.enrichedAt }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "save-lead",
+      "name": "Save to Leads Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1980, 200]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "list", "value": "" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Logs" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ new Date().toISOString() }}",
+            "workflow": "lead-intake-pipeline",
+            "step": "={{ $json.status === 'duplicate' ? 'dedup_rejected' : 'lead_saved' }}",
+            "status": "success",
+            "email": "={{ $json.email }}",
+            "score": "={{ $json.score || 'N/A' }}",
+            "error": ""
+          }
+        },
+        "options": {}
+      },
+      "id": "log-success",
+      "name": "Log: Success",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2200, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"ok\",\n  \"email\": \"{{ $json.email }}\",\n  \"score\": {{ $json.score || 0 }},\n  \"processed\": true\n}"
+      },
+      "id": "respond-success",
+      "name": "Respond: Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2420, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"duplicate\",\n  \"email\": \"{{ $json.email }}\",\n  \"message\": \"{{ $json.message }}\"\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-duplicate",
+      "name": "Respond: Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Capture error details for logging and alerting\nconst error = $input.first().json;\nconst errorMessage = error.message || error.error?.message || JSON.stringify(error);\n\nreturn [{\n  json: {\n    timestamp: new Date().toISOString(),\n    workflow: 'lead-intake-pipeline',\n    step: $execution.resumeUrl ? 'unknown' : 'processing',\n    status: 'error',\n    error: errorMessage,\n    executionId: $execution.id\n  }\n}];"
+      },
+      "id": "format-error",
+      "name": "Format Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [660, 600]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "mode": "list", "value": "" },
+        "sheetName": { "__rl": true, "mode": "list", "value": "Logs" },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.timestamp }}",
+            "workflow": "={{ $json.workflow }}",
+            "step": "={{ $json.step }}",
+            "status": "error",
+            "email": "",
+            "score": "",
+            "error": "={{ $json.error }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "log-error",
+      "name": "Log: Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [880, 600]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $env.TELEGRAM_CHAT_ID }}",
+        "text": "=⚠️ *PIPELINE ERROR*\n\n*Workflow:* lead-intake-pipeline\n*Step:* {{ $json.step }}\n*Error:* {{ $json.error }}\n*Execution:* {{ $json.executionId }}\n*Time:* {{ $json.timestamp }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "telegram-error",
+      "name": "Telegram: Error Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1100, 600]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"error\",\n  \"message\": \"Processing failed. The error has been logged and the team has been alerted.\"\n}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "respond-error",
+      "name": "Respond: Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1320, 600]
+    }
+  ],
+  "connections": {
+    "Webhook: New Lead": {
+      "main": [
+        [{ "node": "Validate & Normalize", "type": "main", "index": 0 }]
+      ]
+    },
+    "Validate & Normalize": {
+      "main": [
+        [{ "node": "Dedup: Check Existing", "type": "main", "index": 0 }]
+      ]
+    },
+    "Dedup: Check Existing": {
+      "main": [
+        [{ "node": "Is New Lead?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Is New Lead?": {
+      "main": [
+        [{ "node": "OpenAI: Score & Classify", "type": "main", "index": 0 }],
+        [{ "node": "Handle Duplicate", "type": "main", "index": 0 }]
+      ]
+    },
+    "Handle Duplicate": {
+      "main": [
+        [{ "node": "Respond: Duplicate", "type": "main", "index": 0 }]
+      ]
+    },
+    "OpenAI: Score & Classify": {
+      "main": [
+        [{ "node": "Merge AI Enrichment", "type": "main", "index": 0 }]
+      ]
+    },
+    "Merge AI Enrichment": {
+      "main": [
+        [{ "node": "Hot or Cold?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Hot or Cold?": {
+      "main": [
+        [{ "node": "Telegram: Hot Lead Alert", "type": "main", "index": 0 }],
+        [{ "node": "Email: Cold Lead Queue", "type": "main", "index": 0 }]
+      ]
+    },
+    "Telegram: Hot Lead Alert": {
+      "main": [
+        [{ "node": "Save to Leads Sheet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Email: Cold Lead Queue": {
+      "main": [
+        [{ "node": "Save to Leads Sheet", "type": "main", "index": 0 }]
+      ]
+    },
+    "Save to Leads Sheet": {
+      "main": [
+        [{ "node": "Log: Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Log: Success": {
+      "main": [
+        [{ "node": "Respond: Success", "type": "main", "index": 0 }]
+      ]
+    },
+    "Format Error": {
+      "main": [
+        [{ "node": "Log: Error", "type": "main", "index": 0 }]
+      ]
+    },
+    "Log: Error": {
+      "main": [
+        [{ "node": "Telegram: Error Alert", "type": "main", "index": 0 }]
+      ]
+    },
+    "Telegram: Error Alert": {
+      "main": [
+        [{ "node": "Respond: Error", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    { "name": "production" },
+    { "name": "lead-management" },
+    { "name": "ai" }
+  ],
+  "triggerCount": 1,
+  "pinData": {}
+}
